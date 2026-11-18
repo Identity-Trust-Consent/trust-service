@@ -15,4 +15,11 @@ public record TrustScoreResponse(
     String trustLevel,
     String decision,
     List<String> reasons,
-    OffsetDateTime calculatedAt) {}
+    OffsetDateTime calculatedAt,
+    java.util.UUID evaluationId,
+    String sessionId,
+    java.util.UUID configurationId,
+    long configurationVersion,
+    boolean complete,
+    List<String> mandatoryFailures,
+    List<com.identityos.trust_service.framework.TrustModel.CategoryResult> categories) {}

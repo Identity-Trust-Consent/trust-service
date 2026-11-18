@@ -18,9 +18,33 @@ spring:
   sql:
     init:
       mode: ${TRUST_SQL_INIT_MODE:always}
+      schema-locations: classpath:schema.sql,classpath:db/trust-framework.sql
 
 server:
   port: ${TRUST_SERVICE_PORT:8087}
+
+trust:
+  evidence:
+    keycloak:
+      enabled: ${TRUST_KEYCLOAK_EVIDENCE_ENABLED:true}
+      url: ${KEYCLOAK_URL:http://localhost:8085}
+      realm: ${KEYCLOAK_REALM:identity-os}
+      client-id: ${TRUST_KEYCLOAK_CLIENT_ID:identityos-trust-evidence}
+      client-secret: ${TRUST_KEYCLOAK_CLIENT_SECRET:}
+      hosted-client-id: ${KEYCLOAK_USER_CLIENT_ID:identity-os-app-users}
+    providers:
+      verification:
+        url: ${TRUST_VERIFICATION_EVIDENCE_URL:}
+        token: ${TRUST_VERIFICATION_EVIDENCE_TOKEN:}
+      authentication:
+        url: ${TRUST_AUTHENTICATION_EVIDENCE_URL:}
+        token: ${TRUST_AUTHENTICATION_EVIDENCE_TOKEN:}
+      telemetry:
+        url: ${TRUST_TELEMETRY_EVIDENCE_URL:}
+        token: ${TRUST_TELEMETRY_EVIDENCE_TOKEN:}
+      incidents:
+        url: ${TRUST_INCIDENTS_EVIDENCE_URL:}
+        token: ${TRUST_INCIDENTS_EVIDENCE_TOKEN:}
 
 management:
   endpoints:
