@@ -42,6 +42,9 @@ public class TrustConfigurationController {
     access.admin(jwt,org);return service.publish(org,id,jwt.getSubject(),UUID.randomUUID().toString());
   }
   @GetMapping("/api/v1/organisations/{org}/trust-audit") public Object audit(@AuthenticationPrincipal Jwt jwt,@PathVariable String org) {
-    access.admin(jwt,org);return repository.jdbc().queryForList("select id,actor_id,action,entity_id,configuration_version,before_value,after_value,correlation_id,created_at from trust_audit_event where organization_id=? order by created_at desc limit 100",org);
+    // The configuration screen only needs audit metadata. Returning PostgreSQL JSONB
+    // snapshots here can produce an HTTP 500 when the JDBC driver exposes them as
+    // PGobject values that the web serializer cannot represent.
+    access.admin(jwt,org);return repository.jdbc().queryForList("select id,actor_id,action,entity_id,configuration_version,correlation_id,created_at from trust_audit_event where organization_id=? order by created_at desc limit 100",org);
   }
 }

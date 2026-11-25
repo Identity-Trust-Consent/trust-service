@@ -36,7 +36,7 @@ public class TrustScoringService {
     var allowed = switch(producer) {
       case "identityos-onboarding-trust" -> Set.of("LOGIN_SUCCESS","PROFILE_VERIFIED");
       case "identityos-authentication-trust" -> Set.of("LOGIN_SUCCESS","MFA_VERIFIED","SESSION_VALID","REAUTHENTICATED","ACCOUNT_ACTIVE");
-      case "identityos-telemetry-trust" -> Set.of("DEVICE_RECOGNIZED","DEVICE_POSTURE","NETWORK_REPUTATION","LOCATION_CHECK","ACTIVITY_CHECK","BASELINE_CHECK","COMPROMISE_CLEAR","INCIDENTS_CLEAR");
+      case "identityos-telemetry-trust" -> Set.of("DEVICE_RECOGNIZED","DEVICE_POSTURE","DEVICE_SESSION_CONTINUITY","NETWORK_REPUTATION","APPROVED_NETWORK","LOCATION_CHECK","IMPOSSIBLE_TRAVEL_CLEAR","ANONYMOUS_NETWORK_CLEAR","ACTIVITY_CHECK","BASELINE_CHECK","COMPROMISE_CLEAR","INCIDENTS_CLEAR","ACCOUNT_TAKEOVER_CLEAR","POLICY_VIOLATIONS_CLEAR");
       default -> Set.<String>of();
     };
     if(!collected && !allowed.contains(type)) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Producer is not authorised for this signal type");
@@ -67,6 +67,10 @@ public class TrustScoringService {
   public TrustScoreResponse evaluate(TrustEvaluationRequest request) {
     requireContext(request.organizationId(),request.applicationId());
     if(!"USER".equals(request.subjectType())) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Only USER evaluations are supported");
+    // A null session is an administrator profile evaluation. It may resolve a live
+    // session for evidence collection, but a user who has logged out must not lose
+    // their profile score merely because no session is currently active.
+    boolean profileEvaluation=request.sessionId()==null;
     // Both interactive and application authorization paths refresh authoritative evidence.
     // Only a request without a session (an authorised admin evaluation) may resolve an active session.
     if(collector!=null) {
@@ -77,18 +81,30 @@ public class TrustScoringService {
     }
     repository.lock(request.organizationId());
     Configuration config=repository.active(request.organizationId());
+    var master=repository.master();
+    if(profileEvaluation) {
+      config=withoutLiveSession(config);
+      master=withoutLiveSessionRequirement(master);
+    }
     var evidence=new HashMap<String,TrustCalculator.Evidence>();
-    repository.jdbc().query("""
+    String evidenceQuery=profileEvaluation?"""
+      select distinct on (signal_type) id,signal_type,outcome,observed_at from trust_framework_signal
+      where organization_id=? and application_id=? and subject_type=? and subject_id=?
+      order by signal_type,observed_at desc,received_at desc,id desc
+      """:"""
       select distinct on (signal_type) id,signal_type,outcome,observed_at from trust_framework_signal
       where organization_id=? and application_id=? and subject_type=? and subject_id=?
       and (session_id is null or session_id=?)
       order by signal_type,observed_at desc,received_at desc,id desc
-      """,(org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+      """;
+    var mapper=(org.springframework.jdbc.core.RowCallbackHandler) rs -> {
         evidence.put(rs.getString("signal_type"),new TrustCalculator.Evidence(rs.getObject("id",UUID.class),rs.getString("signal_type"),
           rs.getString("outcome"),rs.getObject("observed_at",OffsetDateTime.class)));
-      },request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId());
+      };
+    if(profileEvaluation) repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId());
+    else repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId());
     OffsetDateTime now=OffsetDateTime.now();
-    Calculation calculation=calculator.calculate(config,repository.master(),evidence,now);
+    Calculation calculation=calculator.calculate(config,master,evidence,now);
     String decision=!calculation.mandatoryFailures().isEmpty()?"DENY":!calculation.complete()?"INCOMPLETE":
       calculation.score().compareTo(config.thresholds().allowMinimum())>=0?"ALLOW":
       calculation.score().compareTo(config.thresholds().stepUpMinimum())>=0?"STEP_UP_AUTHENTICATION":"DENY";
@@ -126,5 +142,18 @@ public class TrustScoringService {
   }
   private void requireContext(String org,String app) {
     if(org==null || org.isBlank() || app==null || app.isBlank()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Organisation and application are required");
+  }
+  private Configuration withoutLiveSession(Configuration configuration) {
+    var categories=configuration.categories().stream().map(category -> "SESSION".equals(category.code())
+      ? new CategoryConfig(category.code(),false,category.weight(),category.parameters()) : category).toList();
+    return new Configuration(configuration.id(),configuration.organizationId(),configuration.version(),configuration.status(),
+      configuration.thresholds(),categories,configuration.createdBy(),configuration.publishedBy(),configuration.createdAt(),configuration.publishedAt());
+  }
+  private List<Category> withoutLiveSessionRequirement(List<Category> master) {
+    return master.stream().map(category -> !"SESSION".equals(category.code())?category:
+      new Category(category.code(),category.name(),category.description(),category.defaultWeight(),category.parameters().stream().map(parameter ->
+        "SESSION_VALID".equals(parameter.code()) ? new Parameter(parameter.code(),parameter.name(),parameter.description(),parameter.signalType(),
+          parameter.scoringRule(),parameter.ruleVersion(),parameter.dataSource(),false,parameter.enabledByDefault(),parameter.defaultWeight(),
+          parameter.freshnessSeconds(),parameter.missingDataPolicy(),parameter.severity()) : parameter).toList())).toList();
   }
 }

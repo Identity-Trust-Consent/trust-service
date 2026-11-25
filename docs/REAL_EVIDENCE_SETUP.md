@@ -7,6 +7,32 @@ The SQL already applied is sufficient. This integration does not add any tables.
 Trust-service reads accounts and online sessions directly from Keycloak. It uses a dedicated confidential
 service account, not a browser token or the realm administrator's password.
 
+## Keycloak-only trust factors
+
+With the reader configured, a local Keycloak deployment supplies these evidence signals without a separate
+telemetry provider:
+
+| Factor | Signal | Keycloak source | Default |
+| --- | --- | --- | --- |
+| Successful current login | `LOGIN_SUCCESS` | Matching active session start time | Available while the session is valid |
+| Session validity | `SESSION_VALID` | Account/session state and realm timeout policy | Mandatory |
+| Concurrent-session limit | `CONCURRENT_SESSIONS_CLEAR` | Count of valid sessions matching the application | At most 3 sessions |
+| Session age | `SESSION_AGE_ACCEPTABLE` | Active session start time | At most 8 hours |
+| Session inactivity | `SESSION_ACTIVITY_FRESH` | Active session last-access time | At most 15 minutes |
+| Account status and membership | `ACCOUNT_ACTIVE` | Enabled state, brute-force lock state, signed organisation/application attributes | Mandatory |
+| Established account age | `ACCOUNT_AGE_ESTABLISHED` | Keycloak `createdTimestamp` | At least 24 hours old |
+
+Set `TRUST_KEYCLOAK_MAX_CONCURRENT_SESSIONS` and
+`TRUST_KEYCLOAK_MINIMUM_ACCOUNT_AGE_SECONDS` before starting trust-service to change the account defaults.
+Set `TRUST_KEYCLOAK_MAX_SESSION_AGE_SECONDS` and
+`TRUST_KEYCLOAK_MAX_SESSION_INACTIVITY_SECONDS` to change the session-age and inactivity limits.
+Keycloak alone cannot establish MFA verification, device posture, IP/VPN/location/proxy risk, behavioural
+signals, profile assurance, or incident clearance. Keep those checks disabled or configured with an explicit
+missing-evidence policy until their authoritative provider is connected.
+
+The two new factors appear only in a **new trust configuration draft**. Existing published versions are
+immutable by design; create a draft, review all category/parameter weights, validate, and publish it.
+
 Set these in a PowerShell terminal:
 
 ```powershell
@@ -144,8 +170,8 @@ these server-side pull providers on trust-service; each URL accepts an authentic
 | --- | --- | --- |
 | Verification | `TRUST_VERIFICATION_EVIDENCE_URL`, `TRUST_VERIFICATION_EVIDENCE_TOKEN` | `PROFILE_VERIFIED` |
 | Authentication | `TRUST_AUTHENTICATION_EVIDENCE_URL`, `TRUST_AUTHENTICATION_EVIDENCE_TOKEN` | `MFA_VERIFIED`, `REAUTHENTICATED` |
-| Telemetry | `TRUST_TELEMETRY_EVIDENCE_URL`, `TRUST_TELEMETRY_EVIDENCE_TOKEN` | `DEVICE_RECOGNIZED`, `DEVICE_POSTURE`, `NETWORK_REPUTATION`, `LOCATION_CHECK`, `ACTIVITY_CHECK`, `BASELINE_CHECK` |
-| Incidents | `TRUST_INCIDENTS_EVIDENCE_URL`, `TRUST_INCIDENTS_EVIDENCE_TOKEN` | `COMPROMISE_CLEAR`, `INCIDENTS_CLEAR` |
+| Telemetry | `TRUST_TELEMETRY_EVIDENCE_URL`, `TRUST_TELEMETRY_EVIDENCE_TOKEN` | `DEVICE_RECOGNIZED`, `DEVICE_POSTURE`, `DEVICE_SESSION_CONTINUITY`, `NETWORK_REPUTATION`, `APPROVED_NETWORK`, `LOCATION_CHECK`, `IMPOSSIBLE_TRAVEL_CLEAR`, `ANONYMOUS_NETWORK_CLEAR`, `ACTIVITY_CHECK`, `BASELINE_CHECK` |
+| Incidents | `TRUST_INCIDENTS_EVIDENCE_URL`, `TRUST_INCIDENTS_EVIDENCE_TOKEN` | `COMPROMISE_CLEAR`, `INCIDENTS_CLEAR`, `ACCOUNT_TAKEOVER_CLEAR`, `POLICY_VIOLATIONS_CLEAR` |
 
 Use HTTPS outside local development. Tokens are deployment secrets. No provider URL/token is accepted from
 the browser. Each provider gets the evaluation's subjectType, subjectId, organizationId, applicationId,

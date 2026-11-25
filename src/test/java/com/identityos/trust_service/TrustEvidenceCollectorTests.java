@@ -20,6 +20,7 @@ class TrustEvidenceCollectorTests {
   private String org="org",sessions="[]",provider="{}";
   private int accountStatus=200,lockStatus=200,sessionStatus=200;
   private long idle=1800,max=36000,notBefore=0;
+  private long createdTimestamp=Instant.now().minus(Duration.ofDays(2)).toEpochMilli();
   private int tokenRequests;
   private final List<String> authorizations=new ArrayList<>();
   @BeforeEach void start() throws Exception {
@@ -36,7 +37,7 @@ class TrustEvidenceCollectorTests {
       else if(path.contains("attack-detection")) { body="{\"disabled\":"+locked+"}";status=lockStatus; }
       else if(path.endsWith("/sessions")) { body=sessions;status=sessionStatus; }
       else if(path.endsWith("/users/subject")) {
-        status=accountStatus;body=mapper.writeValueAsString(Map.of("id","subject","enabled",enabled,"notBefore",notBefore,
+        status=accountStatus;body=mapper.writeValueAsString(Map.of("id","subject","enabled",enabled,"notBefore",notBefore,"createdTimestamp",createdTimestamp,
           "attributes",Map.of("organization_id",List.of(org),"application_id",List.of("app"))));
       } else body=mapper.writeValueAsString(Map.of("ssoSessionIdleTimeout",idle,"ssoSessionMaxLifespan",max,"notBefore",notBefore));
       byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().add("Content-Type","application/json");
@@ -60,7 +61,11 @@ class TrustEvidenceCollectorTests {
       session("current","identityos-app",now-10000,now),session("wrong-client","identityos-other",now-1000,now)));
     var collector=collector(Map.of());var result=collector.collect(request(null));
     assertEquals("current",result.request().sessionId());assertEquals("SUCCESS",outcome(result,"ACCOUNT_ACTIVE"));
+    assertEquals("SUCCESS",outcome(result,"ACCOUNT_AGE_ESTABLISHED"));
     assertEquals("SUCCESS",outcome(result,"SESSION_VALID"));assertEquals("SUCCESS",outcome(result,"LOGIN_SUCCESS"));
+    assertEquals("SUCCESS",outcome(result,"CONCURRENT_SESSIONS_CLEAR"));
+    assertEquals("SUCCESS",outcome(result,"SESSION_AGE_ACCEPTABLE"));
+    assertEquals("SUCCESS",outcome(result,"SESSION_ACTIVITY_FRESH"));
     assertEquals(now-10000,result.observations().stream().filter(o->o.type().equals("LOGIN_SUCCESS")).findFirst().orElseThrow().observedAt().toInstant().toEpochMilli());
     collector.collect(request("current"));assertEquals(1,tokenRequests);
     assertTrue(authorizations.contains("Bearer reader-token"));
@@ -70,6 +75,29 @@ class TrustEvidenceCollectorTests {
     var result=collector(Map.of()).collect(request("revoked"));
     assertEquals("revoked",result.request().sessionId());assertEquals("FAILED",outcome(result,"SESSION_VALID"));
     assertTrue(result.observations().stream().noneMatch(o->o.type().equals("LOGIN_SUCCESS")));
+  }
+  @Test void failsTheConcurrentSessionCheckAboveTheConfiguredLimit() throws Exception {
+    long now=Instant.now().toEpochMilli();sessions=mapper.writeValueAsString(List.of(
+      session("one","identityos-app",now-40000,now),session("two","identityos-app",now-30000,now),
+      session("three","identityos-app",now-20000,now),session("four","identityos-app",now-10000,now)));
+    assertEquals("FAILED",outcome(collector(Map.of()).collect(request(null)),"CONCURRENT_SESSIONS_CLEAR"));
+  }
+  @Test void detectsOldAndInactiveButStillRealmValidSessions() throws Exception {
+    long now=Instant.now().toEpochMilli();
+    sessions=mapper.writeValueAsString(List.of(session("old","identityos-app",now-Duration.ofHours(9).toMillis(),now)));
+    var old=collector(Map.of()).collect(request("old"));
+    assertEquals("SUCCESS",outcome(old,"SESSION_VALID"));
+    assertEquals("FAILED",outcome(old,"SESSION_AGE_ACCEPTABLE"));
+    sessions=mapper.writeValueAsString(List.of(session("inactive","identityos-app",now-10000,now-Duration.ofMinutes(16).toMillis())));
+    var inactive=collector(Map.of()).collect(request("inactive"));
+    assertEquals("SUCCESS",outcome(inactive,"SESSION_VALID"));
+    assertEquals("FAILED",outcome(inactive,"SESSION_ACTIVITY_FRESH"));
+  }
+  @Test void loggedOutProfileDoesNotCreateFailedSessionEvidence() throws Exception {
+    sessions="[]";
+    var result=collector(Map.of()).collect(request(null));
+    assertEquals("SUCCESS",outcome(result,"ACCOUNT_ACTIVE"));
+    assertTrue(result.observations().stream().noneMatch(o->o.type().equals("SESSION_VALID")));
   }
   @Test void disabledAndLockedAccountsFailEvenWithAnExistingSession() throws Exception {
     long now=Instant.now().toEpochMilli();sessions=mapper.writeValueAsString(List.of(session("s","identityos-app",now-10000,now)));
@@ -94,6 +122,7 @@ class TrustEvidenceCollectorTests {
   @Test void unavailableAccountAndSessionChecksNeverBecomeSuccess() {
     accountStatus=503;var result=collector(Map.of()).collect(request("s"));
     assertEquals("UNAVAILABLE",outcome(result,"ACCOUNT_ACTIVE"));assertEquals("UNAVAILABLE",outcome(result,"SESSION_VALID"));
+    assertEquals("UNAVAILABLE",outcome(result,"ACCOUNT_AGE_ESTABLISHED"));
     accountStatus=200;lockStatus=403;result=collector(Map.of()).collect(request("s"));assertEquals("UNAVAILABLE",outcome(result,"ACCOUNT_ACTIVE"));
     lockStatus=200;sessionStatus=503;result=collector(Map.of()).collect(request("s"));
     assertEquals("SUCCESS",outcome(result,"ACCOUNT_ACTIVE"));assertEquals("UNAVAILABLE",outcome(result,"SESSION_VALID"));
@@ -123,6 +152,8 @@ class TrustEvidenceCollectorTests {
       .withPropertyValues("trust.evidence.keycloak.enabled=true","trust.evidence.keycloak.url="+base,
         "trust.evidence.keycloak.realm=realm","trust.evidence.keycloak.client-id=reader",
         "trust.evidence.keycloak.client-secret=test-secret","trust.evidence.keycloak.hosted-client-id=identity-os-app-users",
+        "trust.evidence.keycloak.maximum-concurrent-sessions=3","trust.evidence.keycloak.minimum-account-age-seconds=86400",
+        "trust.evidence.keycloak.maximum-session-age-seconds=28800","trust.evidence.keycloak.maximum-session-inactivity-seconds=900",
         "trust.evidence.providers.incidents.url="+base+"/evidence","trust.evidence.providers.incidents.token=provider-token")
       .run(context->{
         assertNull(context.getStartupFailure());

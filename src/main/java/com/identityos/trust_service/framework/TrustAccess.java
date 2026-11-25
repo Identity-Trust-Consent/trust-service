@@ -22,7 +22,14 @@ public class TrustAccess {
     if(platform(jwt)) return;
     if(!Objects.equals(org,jwt.getClaimAsString("organization_id"))) denied();
     if(roles(jwt).contains("ORGANISATION_ADMIN")) return;
+    if(applicationAdmin(jwt,org,app)) return;
     if(!Objects.equals(app,jwt.getClaimAsString("application_id")) || !Objects.equals(subject,jwt.getSubject())) denied();
+  }
+  /** An application administrator is limited to the application and organisation in its token. */
+  public boolean applicationAdmin(Jwt jwt,String org,String app) {
+    return roles(jwt).contains("APPLICATION_SUPER_ADMIN")
+        && Objects.equals(org,jwt.getClaimAsString("organization_id"))
+        && Objects.equals(app,jwt.getClaimAsString("application_id"));
   }
   public void internal(Jwt jwt,String org,String app) {
     String scope=Objects.toString(jwt.getClaimAsString("scope"),"");

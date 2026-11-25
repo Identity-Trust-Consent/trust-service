@@ -23,8 +23,8 @@ public class TrustEvidenceCollector {
   private static final Map<String,Set<String>> TYPES=Map.of(
     "verification",Set.of("PROFILE_VERIFIED"),
     "authentication",Set.of("MFA_VERIFIED","REAUTHENTICATED"),
-    "telemetry",Set.of("DEVICE_RECOGNIZED","DEVICE_POSTURE","NETWORK_REPUTATION","LOCATION_CHECK","ACTIVITY_CHECK","BASELINE_CHECK"),
-    "incidents",Set.of("COMPROMISE_CLEAR","INCIDENTS_CLEAR"));
+    "telemetry",Set.of("DEVICE_RECOGNIZED","DEVICE_POSTURE","DEVICE_SESSION_CONTINUITY","NETWORK_REPUTATION","APPROVED_NETWORK","LOCATION_CHECK","IMPOSSIBLE_TRAVEL_CLEAR","ANONYMOUS_NETWORK_CLEAR","ACTIVITY_CHECK","BASELINE_CHECK"),
+    "incidents",Set.of("COMPROMISE_CLEAR","INCIDENTS_CLEAR","ACCOUNT_TAKEOVER_CLEAR","POLICY_VIOLATIONS_CLEAR"));
   private final EvidenceSettings settings;
   private final RestClient http;
   private String token;
@@ -62,6 +62,11 @@ public class TrustEvidenceCollector {
         throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Keycloak identity does not belong to this organisation and application");
       if(!user.path("enabled").isBoolean()) throw new IllegalStateException("Account enabled status unavailable");
       boolean enabled=user.path("enabled").asBoolean();
+      long createdAt=user.path("createdTimestamp").asLong(0);
+      long minimumAgeMillis=Math.max(0,kc.minimumAccountAgeSeconds())*1000L;
+      String accountAge=createdAt>0 && createdAt<=Instant.now().toEpochMilli()
+          ? Instant.now().toEpochMilli()-createdAt>=minimumAgeMillis?"SUCCESS":"FAILED":"UNAVAILABLE";
+      result.add(observation("ACCOUNT_AGE_ESTABLISHED",accountAge,"keycloak",null));
       // Lock lookup failure is unknown, not evidence that an enabled account is unlocked.
       String account="FAILED";
       if(enabled) {
@@ -77,7 +82,7 @@ public class TrustEvidenceCollector {
         JsonNode realm=get(base,bearer,kc.realm());
         if(realm==null || !realm.path("ssoSessionIdleTimeout").canConvertToInt()
             || !realm.path("ssoSessionMaxLifespan").canConvertToInt()) throw new IllegalStateException("Session expiry policy unavailable");
-        JsonNode selected=null;
+        JsonNode selected=null; int validApplicationSessions=0;
         for(JsonNode candidate:sessions) {
           if(!request.subjectId().equals(candidate.path("userId").asText()) || !candidate.path("clients").isObject()) continue;
           boolean clientMatches=false;
@@ -89,18 +94,33 @@ public class TrustEvidenceCollector {
           long notBefore=Math.max(realm.path("notBefore").asLong(),user.path("notBefore").asLong())*1000;
           if(start<=0 || last<=0 || start>now || last>now || start<notBefore
               || idle<=0 || max<=0 || now-last>=idle || now-start>=max) continue;
+          validApplicationSessions++;
           if(session!=null && !session.equals(candidate.path("id").asText())) continue;
           if(selected==null || candidate.path("start").asLong()>selected.path("start").asLong()) selected=candidate;
         }
+        int maximumSessions=Math.max(1,kc.maximumConcurrentSessions());
+        result.add(observation("CONCURRENT_SESSIONS_CLEAR",validApplicationSessions<=maximumSessions?"SUCCESS":"FAILED","keycloak",session));
         if(selected!=null) {
           session=selected.path("id").asText();
           result.add(observation("SESSION_VALID",enabled && "SUCCESS".equals(account)?"SUCCESS":account.equals("UNAVAILABLE")?"UNAVAILABLE":"FAILED","keycloak",session));
           long start=selected.path("start").asLong();
+          long lastAccess=selected.path("lastAccess").asLong();
+          long evaluatedAt=Instant.now().toEpochMilli();
+          boolean ageAcceptable=evaluatedAt-start<=Math.max(1,kc.maximumSessionAgeSeconds())*1000L;
+          boolean activityFresh=evaluatedAt-lastAccess<=Math.max(1,kc.maximumSessionInactivitySeconds())*1000L;
+          result.add(observation("SESSION_AGE_ACCEPTABLE",ageAcceptable?"SUCCESS":"FAILED","keycloak",session));
+          result.add(observation("SESSION_ACTIVITY_FRESH",activityFresh?"SUCCESS":"FAILED","keycloak",session));
           // Login freshness is based on authentication time, not the time the admin clicked Evaluate.
           if(start>0 && start<=Instant.now().toEpochMilli())
             result.add(new Observation("LOGIN_SUCCESS","SUCCESS",Instant.ofEpochMilli(start).atOffset(ZoneOffset.UTC),"identityos-keycloak-evidence",session));
-        } else result.add(observation("SESSION_VALID","FAILED","keycloak",session));
+        // An administrator's profile evaluation may not have an active session because the
+        // user logged out. That is normal, not adverse evidence. Exact-session requests
+        // (used by authorization flows) still fail closed when that session is absent.
+        } else if(session!=null) result.add(observation("SESSION_VALID","FAILED","keycloak",session));
       } catch(RuntimeException failure) {
+        result.add(observation("CONCURRENT_SESSIONS_CLEAR","UNAVAILABLE","keycloak",session));
+        result.add(observation("SESSION_AGE_ACCEPTABLE","UNAVAILABLE","keycloak",session));
+        result.add(observation("SESSION_ACTIVITY_FRESH","UNAVAILABLE","keycloak",session));
         result.add(observation("SESSION_VALID","UNAVAILABLE","keycloak",session));
         log.warn("Keycloak session evidence unavailable; evaluation will fail closed");
       }
@@ -116,6 +136,10 @@ public class TrustEvidenceCollector {
 
   private void unavailableKeycloak(List<Observation> result,String session) {
     result.add(observation("ACCOUNT_ACTIVE","UNAVAILABLE","keycloak",null));
+    result.add(observation("ACCOUNT_AGE_ESTABLISHED","UNAVAILABLE","keycloak",null));
+    result.add(observation("CONCURRENT_SESSIONS_CLEAR","UNAVAILABLE","keycloak",session));
+    result.add(observation("SESSION_AGE_ACCEPTABLE","UNAVAILABLE","keycloak",session));
+    result.add(observation("SESSION_ACTIVITY_FRESH","UNAVAILABLE","keycloak",session));
     result.add(observation("SESSION_VALID","UNAVAILABLE","keycloak",session));
     log.warn("Keycloak account/session evidence unavailable; check evidence-reader configuration and permissions");
   }

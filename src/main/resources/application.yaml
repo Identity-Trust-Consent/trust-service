@@ -32,6 +32,10 @@ trust:
       client-id: ${TRUST_KEYCLOAK_CLIENT_ID:identityos-trust-evidence}
       client-secret: ${TRUST_KEYCLOAK_CLIENT_SECRET:}
       hosted-client-id: ${KEYCLOAK_USER_CLIENT_ID:identity-os-app-users}
+      maximum-concurrent-sessions: ${TRUST_KEYCLOAK_MAX_CONCURRENT_SESSIONS:3}
+      minimum-account-age-seconds: ${TRUST_KEYCLOAK_MINIMUM_ACCOUNT_AGE_SECONDS:86400}
+      maximum-session-age-seconds: ${TRUST_KEYCLOAK_MAX_SESSION_AGE_SECONDS:28800}
+      maximum-session-inactivity-seconds: ${TRUST_KEYCLOAK_MAX_SESSION_INACTIVITY_SECONDS:900}
     providers:
       verification:
         url: ${TRUST_VERIFICATION_EVIDENCE_URL:}

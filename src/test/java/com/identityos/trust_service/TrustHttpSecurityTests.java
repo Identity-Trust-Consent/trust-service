@@ -33,6 +33,7 @@ class TrustHttpSecurityTests {
   }
   @BeforeEach void tokens() {
     when(decoder.decode("admin")).thenReturn(jwt("frontend","ORGANISATION_ADMIN",""));
+    when(decoder.decode("application-admin")).thenReturn(jwt("identityos-app","APPLICATION_SUPER_ADMIN",""));
     when(decoder.decode("user")).thenReturn(jwt("identityos-app","",""));
     when(decoder.decode("machine")).thenReturn(jwt("identityos-app-service","","identityos:internal"));
     when(decoder.decode("producer")).thenReturn(jwt("identityos-authentication-trust","","identityos:internal"));
@@ -77,6 +78,13 @@ class TrustHttpSecurityTests {
       .content("{\"subjectType\":\"USER\",\"subjectId\":\"subject\",\"organizationId\":\"org-a\",\"applicationId\":\"app\",\"sessionId\":null}"))
       .andExpect(status().isOk());
     verify(scores).evaluate(argThat(request->request.subjectId().equals("subject") && request.sessionId()==null));
+  }
+  @Test void applicationSuperAdminMayEvaluateOnlyItsOwnApplication() throws Exception {
+    String allowed="{\"subjectType\":\"USER\",\"subjectId\":\"another-user\",\"organizationId\":\"org-a\",\"applicationId\":\"app\",\"sessionId\":null}";
+    String otherApplication="{\"subjectType\":\"USER\",\"subjectId\":\"another-user\",\"organizationId\":\"org-a\",\"applicationId\":\"other-app\",\"sessionId\":null}";
+    mvc.perform(post("/api/v1/trust/evaluations").header("Authorization","Bearer application-admin").contentType("application/json").content(allowed)).andExpect(status().isOk());
+    mvc.perform(post("/api/v1/trust/evaluations").header("Authorization","Bearer application-admin").contentType("application/json").content(otherApplication)).andExpect(status().isForbidden());
+    verify(scores).evaluate(argThat(request->request.applicationId().equals("app") && request.subjectId().equals("another-user")));
   }
   @Test void unscopedEventHistoryIsRejected() throws Exception {
     mvc.perform(get("/api/v1/trust/events").header("Authorization","Bearer admin")).andExpect(status().isBadRequest());

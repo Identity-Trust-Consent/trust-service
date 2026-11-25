@@ -69,8 +69,19 @@ Create these dedicated confidential Keycloak service accounts. Every producer to
 | --- | --- |
 | `identityos-onboarding-trust` | `LOGIN_SUCCESS`, `PROFILE_VERIFIED` |
 | `identityos-authentication-trust` | `LOGIN_SUCCESS`, `MFA_VERIFIED`, `SESSION_VALID`, `REAUTHENTICATED`, `ACCOUNT_ACTIVE` |
-| `identityos-telemetry-trust` | `DEVICE_RECOGNIZED`, `DEVICE_POSTURE`, `NETWORK_REPUTATION`, `LOCATION_CHECK`, `ACTIVITY_CHECK`, `BASELINE_CHECK`, `COMPROMISE_CLEAR`, `INCIDENTS_CLEAR` |
+| `identityos-telemetry-trust` | `DEVICE_RECOGNIZED`, `DEVICE_POSTURE`, `DEVICE_SESSION_CONTINUITY`, `NETWORK_REPUTATION`, `APPROVED_NETWORK`, `LOCATION_CHECK`, `IMPOSSIBLE_TRAVEL_CLEAR`, `ANONYMOUS_NETWORK_CLEAR`, `ACTIVITY_CHECK`, `BASELINE_CHECK`, `COMPROMISE_CLEAR`, `INCIDENTS_CLEAR`, `ACCOUNT_TAKEOVER_CLEAR`, `POLICY_VIOLATIONS_CLEAR` |
 | `identityos-trust-audit` | Central audit delivery, not trust signal submission |
+
+### Keycloak-collected signals
+
+The evidence reader collects `LOGIN_SUCCESS`, `SESSION_VALID`, `CONCURRENT_SESSIONS_CLEAR`,
+`SESSION_AGE_ACCEPTABLE`, `SESSION_ACTIVITY_FRESH`, `ACCOUNT_ACTIVE`, and `ACCOUNT_AGE_ESTABLISHED`
+directly from Keycloak. Concurrent-session, account-age, session-age, and inactivity rules are deployment
+settings (`TRUST_KEYCLOAK_MAX_CONCURRENT_SESSIONS`, default `3`;
+`TRUST_KEYCLOAK_MINIMUM_ACCOUNT_AGE_SECONDS`, default `86400`;
+`TRUST_KEYCLOAK_MAX_SESSION_AGE_SECONDS`, default `28800`; and
+`TRUST_KEYCLOAK_MAX_SESSION_INACTIVITY_SECONDS`, default `900`). A missing Keycloak value is
+`UNAVAILABLE`, not a successful signal.
 
 `scripts/configure-trust-clients.ps1` creates missing clients using a Keycloak administration token. It does
 not change existing clients, print secrets, or write secrets to disk. Set `KEYCLOAK_ADMIN_TOKEN` and distinct

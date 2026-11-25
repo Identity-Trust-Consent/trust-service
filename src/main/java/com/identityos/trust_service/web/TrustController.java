@@ -25,6 +25,7 @@ public class TrustController {
   @PostMapping({"/evaluate","/evaluations"}) public Object evaluate(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody TrustEvaluationRequest request) {
     access.subject(jwt,request.organizationId(),request.applicationId(),request.subjectId());
     if(!access.platform(jwt) && !access.roles(jwt).contains("ORGANISATION_ADMIN")
+        && !access.applicationAdmin(jwt,request.organizationId(),request.applicationId())
         && (jwt.getClaimAsString("sid")==null || jwt.getClaimAsString("sid").isBlank()
           || !Objects.equals(request.sessionId(),jwt.getClaimAsString("sid")))) TrustAccess.denied();
     return service.evaluate(request);
