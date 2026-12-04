@@ -87,12 +87,14 @@ public class TrustScoringService {
   public TrustScoreResponse evaluate(TrustEvaluationRequest request) {
     requireContext(request.organizationId(),request.applicationId());
     if(!"USER".equals(request.subjectType())) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Only USER evaluations are supported");
+
     // An administrator profile evaluation resolves an active session when possible.
     // Confirmed absence of a session produces failed login and MFA observations.
     boolean profileEvaluation=request.sessionId()==null;
     // Both interactive and application authorization paths refresh authoritative evidence.
     // Only a request without a session (an authorised admin evaluation) may resolve an active session.
     boolean sessionEvidenceUnavailable=false;
+
     if(collector!=null) {
       var collected=collector.collect(request);request=collected.request();
       sessionEvidenceUnavailable=collected.observations().stream().anyMatch(item -> "SESSION_VALID".equals(item.type()) && "UNAVAILABLE".equals(item.outcome()));
@@ -100,6 +102,9 @@ public class TrustScoringService {
         request.organizationId(),request.applicationId(),item.sessionId(),item.type(),item.outcome(),null,item.source(),
         Map.of(),item.observedAt()),item.source(),true);
     }
+    // Keep the logout-safe profile evaluation only when no active application session was
+    // resolved. When a session is available, both views use the same calculation.
+   
     repository.lock(request.organizationId());
     Configuration config=repository.active(request.organizationId());
     var master=repository.master();
@@ -130,10 +135,12 @@ public class TrustScoringService {
     if(sessionEvidenceUnavailable) { evidence.remove("LOGIN_SUCCESS"); evidence.remove("MFA_VERIFIED"); evidence.remove("DEVICE_RECOGNIZED"); evidence.remove("DEVICE_SESSION_CONTINUITY"); evidence.remove("APPROVED_NETWORK"); }
     OffsetDateTime now=OffsetDateTime.now();
     Calculation calculation=calculator.calculate(config,master,evidence,now);
-    String decision=!calculation.mandatoryFailures().isEmpty()?"DENY":!calculation.complete()?"INCOMPLETE":
+    // Missing optional evidence remains visible through `complete` and the reason codes, but it
+    // must not replace a threshold-based access decision. Mandatory controls always fail closed.
+    String decision=!calculation.mandatoryFailures().isEmpty()?"DENY":
       calculation.score().compareTo(config.thresholds().allowMinimum())>=0?"ALLOW":
       calculation.score().compareTo(config.thresholds().stepUpMinimum())>=0?"STEP_UP_AUTHENTICATION":"DENY";
-    String level=decision.equals("ALLOW")?"HIGH":decision.equals("STEP_UP_AUTHENTICATION")?"MEDIUM":decision.equals("INCOMPLETE")?"UNKNOWN":"LOW";
+    String level=decision.equals("ALLOW")?"HIGH":decision.equals("STEP_UP_AUTHENTICATION")?"MEDIUM":"LOW";
     UUID id=UUID.randomUUID();
     var response=new TrustScoreResponse(request.subjectType(),request.subjectId(),request.organizationId(),request.applicationId(),
       0,0,0,calculation.score().doubleValue(),level,decision,calculation.reasonCodes(),now,id,request.sessionId(),config.id(),
@@ -161,7 +168,10 @@ public class TrustScoringService {
   }
   public TrustScoreResponse latest(String org,String app,String subject) {
     requireContext(org,app);
-    return repository.jdbc().query("select result::text from trust_evaluation where organization_id=? and application_id=? and subject_id=? order by evaluated_at desc limit 1",
+    return repository.jdbc().query("""
+      select result::text from trust_evaluation where organization_id=? and application_id=? and subject_id=?
+      order by case when session_id is null then 1 else 0 end, evaluated_at desc limit 1
+      """,
       (rs,n) -> repository.read(rs.getString(1),TrustScoreResponse.class),org,app,subject).stream().findFirst()
       .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"No evaluation exists; create an evaluation first"));
   }
