@@ -23,7 +23,7 @@ public class TrustEvidenceCollector {
   private static final Map<String,Set<String>> TYPES=Map.of(
     "verification",Set.of("PROFILE_VERIFIED"),
     "authentication",Set.of("MFA_VERIFIED","REAUTHENTICATED"),
-    "telemetry",Set.of("DEVICE_RECOGNIZED","DEVICE_POSTURE","DEVICE_SESSION_CONTINUITY","NETWORK_REPUTATION","APPROVED_NETWORK","LOCATION_CHECK","IMPOSSIBLE_TRAVEL_CLEAR","ANONYMOUS_NETWORK_CLEAR","ACTIVITY_CHECK","BASELINE_CHECK"),
+    "telemetry",Set.of("DEVICE_POSTURE","NETWORK_REPUTATION","IMPOSSIBLE_TRAVEL_CLEAR","ANONYMOUS_NETWORK_CLEAR","ACTIVITY_CHECK","BASELINE_CHECK"),
     "incidents",Set.of("COMPROMISE_CLEAR","INCIDENTS_CLEAR","ACCOUNT_TAKEOVER_CLEAR","POLICY_VIOLATIONS_CLEAR"));
   private final EvidenceSettings settings;
   private final RestClient http;
@@ -113,10 +113,13 @@ public class TrustEvidenceCollector {
           // Login freshness is based on authentication time, not the time the admin clicked Evaluate.
           if(start>0 && start<=Instant.now().toEpochMilli())
             result.add(new Observation("LOGIN_SUCCESS","SUCCESS",Instant.ofEpochMilli(start).atOffset(ZoneOffset.UTC),"identityos-keycloak-evidence",session));
-        // An administrator's profile evaluation may not have an active session because the
-        // user logged out. That is normal, not adverse evidence. Exact-session requests
-        // (used by authorization flows) still fail closed when that session is absent.
-        } else if(session!=null) result.add(observation("SESSION_VALID","FAILED","keycloak",session));
+        // A missing session fails the current login and MFA checks; historical
+        // successful authentication remains available for audit.
+        } else {
+          if(session!=null) result.add(observation("SESSION_VALID","FAILED","keycloak",session));
+          result.add(observation("LOGIN_SUCCESS","FAILED","keycloak",session));
+          result.add(observation("MFA_VERIFIED","FAILED","keycloak",session));
+        }
       } catch(RuntimeException failure) {
         result.add(observation("CONCURRENT_SESSIONS_CLEAR","UNAVAILABLE","keycloak",session));
         result.add(observation("SESSION_AGE_ACCEPTABLE","UNAVAILABLE","keycloak",session));

@@ -34,7 +34,7 @@ public class TrustScoringService {
     if(repository.master().stream().flatMap(c -> c.parameters().stream()).noneMatch(p -> p.signalType().equals(type)))
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Unsupported trust signal; use a configured parameter signal type");
     var allowed = switch(producer) {
-      case "identityos-onboarding-trust" -> Set.of("LOGIN_SUCCESS","PROFILE_VERIFIED");
+      case "identityos-onboarding-trust" -> Set.of("LOGIN_SUCCESS","MFA_VERIFIED","PROFILE_VERIFIED","DEVICE_RECOGNIZED","DEVICE_SESSION_CONTINUITY","APPROVED_NETWORK");
       case "identityos-authentication-trust" -> Set.of("LOGIN_SUCCESS","MFA_VERIFIED","SESSION_VALID","REAUTHENTICATED","ACCOUNT_ACTIVE");
       case "identityos-telemetry-trust" -> Set.of("DEVICE_RECOGNIZED","DEVICE_POSTURE","DEVICE_SESSION_CONTINUITY","NETWORK_REPUTATION","APPROVED_NETWORK","LOCATION_CHECK","IMPOSSIBLE_TRAVEL_CLEAR","ANONYMOUS_NETWORK_CLEAR","ACTIVITY_CHECK","BASELINE_CHECK","COMPROMISE_CLEAR","INCIDENTS_CLEAR","ACCOUNT_TAKEOVER_CLEAR","POLICY_VIOLATIONS_CLEAR");
       default -> Set.<String>of();
@@ -42,39 +42,60 @@ public class TrustScoringService {
     if(!collected && !allowed.contains(type)) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Producer is not authorised for this signal type");
     if(!Set.of("SUCCESS","FAILED","UNAVAILABLE").contains(Objects.toString(request.outcome(),"")))
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Outcome must be SUCCESS, FAILED or UNAVAILABLE");
-    if(Set.of("LOGIN_SUCCESS","MFA_VERIFIED","SESSION_VALID","REAUTHENTICATED").contains(type)
+    if(Set.of("LOGIN_SUCCESS","MFA_VERIFIED","SESSION_VALID","REAUTHENTICATED","DEVICE_RECOGNIZED","DEVICE_SESSION_CONTINUITY","APPROVED_NETWORK").contains(type)
         && (request.sessionId()==null || request.sessionId().isBlank()) && !(collected && !"SUCCESS".equals(request.outcome())))
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Session signals require a canonical session ID");
     OffsetDateTime observed=request.occurredAt()==null?OffsetDateTime.now():request.occurredAt();
     if(observed.isAfter(OffsetDateTime.now())) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Signal timestamp must not be in the future");
+    if("APPROVED_NETWORK".equals(type) && "identityos-onboarding-trust".equals(producer) && request.eventId()!=null) {
+      Integer prior=repository.jdbc().queryForObject("select count(*) from trust_framework_signal where id=? and organization_id=? and application_id=? and subject_type=? and subject_id=? and session_id is not distinct from ? and signal_type=? and source=?",
+          Integer.class,request.eventId(),request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId(),type,producer);
+      if(prior!=null && prior==1) return Map.of("eventId",request.eventId(),"status","DUPLICATE");
+    }
+    String outcome=request.outcome();
+    if("APPROVED_NETWORK".equals(type) && "identityos-onboarding-trust".equals(producer)) {
+      String address=request.metadata()==null?"":Objects.toString(request.metadata().get("sourceIp"),"");
+      outcome=approvedNetwork(request.organizationId(),address);
+    }
     UUID id=request.eventId()==null?UUID.randomUUID():request.eventId();
     int written=repository.jdbc().update("""
       insert into trust_framework_signal(id,organization_id,application_id,subject_type,subject_id,session_id,signal_type,outcome,source,observed_at)
       values (?,?,?,?,?,?,?,?,?,?) on conflict(id) do nothing
       """,id,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId(),type,
-      request.outcome(),producer,observed);
+      outcome,producer,observed);
     if(written==0) {
       int same=repository.jdbc().queryForObject("""
         select count(*) from trust_framework_signal where id=? and organization_id=? and application_id=?
         and subject_id=? and subject_type=? and session_id is not distinct from ? and signal_type=? and outcome=? and source=?
-        """,Integer.class,id,request.organizationId(),request.applicationId(),request.subjectId(),request.subjectType(),request.sessionId(),type,request.outcome(),producer);
+        """,Integer.class,id,request.organizationId(),request.applicationId(),request.subjectId(),request.subjectType(),request.sessionId(),type,outcome,producer);
       if(same!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Event ID already belongs to different evidence");
     }
     return Map.of("eventId",id,"status",written==1?"RECORDED":"DUPLICATE");
+  }
+
+  private String approvedNetwork(String org,String address) {
+    if(address==null || address.isBlank() || !address.matches("[0-9A-Fa-f:.]+") || address.length()>45) return "UNAVAILABLE";
+    String table=repository.jdbc().queryForObject("select to_regclass('trust_approved_network')::text",String.class);
+    if(table==null) return "UNAVAILABLE";
+    Integer configured=repository.jdbc().queryForObject("select count(*) from trust_approved_network where organization_id=? and active",Integer.class,org);
+    if(configured==null || configured==0) return "UNAVAILABLE";
+    Integer matched=repository.jdbc().queryForObject("select count(*) from trust_approved_network where organization_id=? and active and cast(? as inet) <<= network",Integer.class,org,address);
+    return matched!=null && matched>0?"SUCCESS":"FAILED";
   }
 
   @Transactional
   public TrustScoreResponse evaluate(TrustEvaluationRequest request) {
     requireContext(request.organizationId(),request.applicationId());
     if(!"USER".equals(request.subjectType())) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Only USER evaluations are supported");
-    // A null session is an administrator profile evaluation. It may resolve a live
-    // session for evidence collection, but a user who has logged out must not lose
-    // their profile score merely because no session is currently active.
+    // An administrator profile evaluation resolves an active session when possible.
+    // Confirmed absence of a session produces failed login and MFA observations.
     boolean profileEvaluation=request.sessionId()==null;
     // Both interactive and application authorization paths refresh authoritative evidence.
     // Only a request without a session (an authorised admin evaluation) may resolve an active session.
+    boolean sessionEvidenceUnavailable=false;
     if(collector!=null) {
       var collected=collector.collect(request);request=collected.request();
+      sessionEvidenceUnavailable=collected.observations().stream().anyMatch(item -> "SESSION_VALID".equals(item.type()) && "UNAVAILABLE".equals(item.outcome()));
       for(var item:collected.observations()) recordSignal(new TrustSignalRequest("USER",request.subjectId(),
         request.organizationId(),request.applicationId(),item.sessionId(),item.type(),item.outcome(),null,item.source(),
         Map.of(),item.observedAt()),item.source(),true);
@@ -90,10 +111,13 @@ public class TrustScoringService {
     String evidenceQuery=profileEvaluation?"""
       select distinct on (signal_type) id,signal_type,outcome,observed_at from trust_framework_signal
       where organization_id=? and application_id=? and subject_type=? and subject_id=?
+      and not (signal_type in ('APPROVED_NETWORK','LOCATION_CHECK') and source in ('identityos-evidence-telemetry','identityos-telemetry-trust'))
+      and (signal_type not in ('MFA_VERIFIED','LOGIN_SUCCESS','DEVICE_RECOGNIZED','DEVICE_SESSION_CONTINUITY','APPROVED_NETWORK') or session_id is not distinct from ?)
       order by signal_type,observed_at desc,received_at desc,id desc
       """:"""
       select distinct on (signal_type) id,signal_type,outcome,observed_at from trust_framework_signal
       where organization_id=? and application_id=? and subject_type=? and subject_id=?
+      and not (signal_type in ('APPROVED_NETWORK','LOCATION_CHECK') and source in ('identityos-evidence-telemetry','identityos-telemetry-trust'))
       and (session_id is null or session_id=?)
       order by signal_type,observed_at desc,received_at desc,id desc
       """;
@@ -101,8 +125,9 @@ public class TrustScoringService {
         evidence.put(rs.getString("signal_type"),new TrustCalculator.Evidence(rs.getObject("id",UUID.class),rs.getString("signal_type"),
           rs.getString("outcome"),rs.getObject("observed_at",OffsetDateTime.class)));
       };
-    if(profileEvaluation) repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId());
+    if(profileEvaluation) repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId());
     else repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId());
+    if(sessionEvidenceUnavailable) { evidence.remove("LOGIN_SUCCESS"); evidence.remove("MFA_VERIFIED"); evidence.remove("DEVICE_RECOGNIZED"); evidence.remove("DEVICE_SESSION_CONTINUITY"); evidence.remove("APPROVED_NETWORK"); }
     OffsetDateTime now=OffsetDateTime.now();
     Calculation calculation=calculator.calculate(config,master,evidence,now);
     String decision=!calculation.mandatoryFailures().isEmpty()?"DENY":!calculation.complete()?"INCOMPLETE":

@@ -74,7 +74,8 @@ class TrustEvidenceCollectorTests {
     long now=Instant.now().toEpochMilli();sessions=mapper.writeValueAsString(List.of(session("other-active","identityos-app",now-10000,now)));
     var result=collector(Map.of()).collect(request("revoked"));
     assertEquals("revoked",result.request().sessionId());assertEquals("FAILED",outcome(result,"SESSION_VALID"));
-    assertTrue(result.observations().stream().noneMatch(o->o.type().equals("LOGIN_SUCCESS")));
+    assertEquals("FAILED",outcome(result,"LOGIN_SUCCESS"));
+    assertEquals("FAILED",outcome(result,"MFA_VERIFIED"));
   }
   @Test void failsTheConcurrentSessionCheckAboveTheConfiguredLimit() throws Exception {
     long now=Instant.now().toEpochMilli();sessions=mapper.writeValueAsString(List.of(
@@ -93,11 +94,13 @@ class TrustEvidenceCollectorTests {
     assertEquals("SUCCESS",outcome(inactive,"SESSION_VALID"));
     assertEquals("FAILED",outcome(inactive,"SESSION_ACTIVITY_FRESH"));
   }
-  @Test void loggedOutProfileDoesNotCreateFailedSessionEvidence() throws Exception {
+  @Test void loggedOutProfileFailsLoginAndMfaChecks() throws Exception {
     sessions="[]";
     var result=collector(Map.of()).collect(request(null));
     assertEquals("SUCCESS",outcome(result,"ACCOUNT_ACTIVE"));
     assertTrue(result.observations().stream().noneMatch(o->o.type().equals("SESSION_VALID")));
+    assertEquals("FAILED",outcome(result,"LOGIN_SUCCESS"));
+    assertEquals("FAILED",outcome(result,"MFA_VERIFIED"));
   }
   @Test void disabledAndLockedAccountsFailEvenWithAnExistingSession() throws Exception {
     long now=Instant.now().toEpochMilli();sessions=mapper.writeValueAsString(List.of(session("s","identityos-app",now-10000,now)));

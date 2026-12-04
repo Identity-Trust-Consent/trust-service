@@ -67,7 +67,7 @@ Create these dedicated confidential Keycloak service accounts. Every producer to
 
 | Client ID | Allowed signals |
 | --- | --- |
-| `identityos-onboarding-trust` | `LOGIN_SUCCESS`, `PROFILE_VERIFIED` |
+| `identityos-onboarding-trust` | `LOGIN_SUCCESS`, `MFA_VERIFIED`, `PROFILE_VERIFIED` |
 | `identityos-authentication-trust` | `LOGIN_SUCCESS`, `MFA_VERIFIED`, `SESSION_VALID`, `REAUTHENTICATED`, `ACCOUNT_ACTIVE` |
 | `identityos-telemetry-trust` | `DEVICE_RECOGNIZED`, `DEVICE_POSTURE`, `DEVICE_SESSION_CONTINUITY`, `NETWORK_REPUTATION`, `APPROVED_NETWORK`, `LOCATION_CHECK`, `IMPOSSIBLE_TRAVEL_CLEAR`, `ANONYMOUS_NETWORK_CLEAR`, `ACTIVITY_CHECK`, `BASELINE_CHECK`, `COMPROMISE_CLEAR`, `INCIDENTS_CLEAR`, `ACCOUNT_TAKEOVER_CLEAR`, `POLICY_VIOLATIONS_CLEAR` |
 | `identityos-trust-audit` | Central audit delivery, not trust signal submission |
