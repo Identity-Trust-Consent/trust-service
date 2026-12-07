@@ -116,7 +116,7 @@ public class TrustEvidenceCollector {
         // A missing session fails the current login and MFA checks; historical
         // successful authentication remains available for audit.
         } else {
-          if(session!=null) result.add(observation("SESSION_VALID","FAILED","keycloak",session));
+          result.add(observation("SESSION_VALID","FAILED","keycloak",session));
           result.add(observation("LOGIN_SUCCESS","FAILED","keycloak",session));
           result.add(observation("MFA_VERIFIED","FAILED","keycloak",session));
         }

@@ -77,6 +77,12 @@ class TrustEvidenceCollectorTests {
     assertEquals("FAILED",outcome(result,"LOGIN_SUCCESS"));
     assertEquals("FAILED",outcome(result,"MFA_VERIFIED"));
   }
+  @Test void profileWithoutAnyActiveSessionShowsFailedSessionValidity() throws Exception {
+    sessions="[]";
+    var result=collector(Map.of()).collect(request(null));
+    assertNull(result.request().sessionId());
+    assertEquals("FAILED",outcome(result,"SESSION_VALID"));
+  }
   @Test void failsTheConcurrentSessionCheckAboveTheConfiguredLimit() throws Exception {
     long now=Instant.now().toEpochMilli();sessions=mapper.writeValueAsString(List.of(
       session("one","identityos-app",now-40000,now),session("two","identityos-app",now-30000,now),
@@ -98,7 +104,7 @@ class TrustEvidenceCollectorTests {
     sessions="[]";
     var result=collector(Map.of()).collect(request(null));
     assertEquals("SUCCESS",outcome(result,"ACCOUNT_ACTIVE"));
-    assertTrue(result.observations().stream().noneMatch(o->o.type().equals("SESSION_VALID")));
+    assertEquals("FAILED",outcome(result,"SESSION_VALID"));
     assertEquals("FAILED",outcome(result,"LOGIN_SUCCESS"));
     assertEquals("FAILED",outcome(result,"MFA_VERIFIED"));
   }

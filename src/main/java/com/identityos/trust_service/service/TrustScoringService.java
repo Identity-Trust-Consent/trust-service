@@ -15,6 +15,7 @@ public class TrustScoringService {
   private final TrustConfigurationRepository repository;
   private final TrustEvidenceCollector collector;
   private final TrustCalculator calculator=new TrustCalculator();
+  private final OffsetDateTime evidenceCutover=OffsetDateTime.now();
   @org.springframework.beans.factory.annotation.Autowired
   public TrustScoringService(TrustConfigurationRepository repository,TrustEvidenceCollector collector) {
     this.repository=repository;this.collector=collector;
@@ -102,27 +103,24 @@ public class TrustScoringService {
         request.organizationId(),request.applicationId(),item.sessionId(),item.type(),item.outcome(),null,item.source(),
         Map.of(),item.observedAt()),item.source(),true);
     }
-    // Keep the logout-safe profile evaluation only when no active application session was
-    // resolved. When a session is available, both views use the same calculation.
-   
     repository.lock(request.organizationId());
     Configuration config=repository.active(request.organizationId());
     var master=repository.master();
-    if(profileEvaluation) {
-      config=withoutLiveSession(config);
-      master=withoutLiveSessionRequirement(master);
-    }
     var evidence=new HashMap<String,TrustCalculator.Evidence>();
     String evidenceQuery=profileEvaluation?"""
       select distinct on (signal_type) id,signal_type,outcome,observed_at from trust_framework_signal
       where organization_id=? and application_id=? and subject_type=? and subject_id=?
       and not (signal_type in ('APPROVED_NETWORK','LOCATION_CHECK') and source in ('identityos-evidence-telemetry','identityos-telemetry-trust'))
+      and not (signal_type='MFA_VERIFIED' and outcome='SUCCESS' and source='identityos-onboarding-trust')
+      and not (outcome='SUCCESS' and source in ('identityos-evidence-telemetry','identityos-evidence-incidents') and observed_at < ?)
       and (signal_type not in ('MFA_VERIFIED','LOGIN_SUCCESS','DEVICE_RECOGNIZED','DEVICE_SESSION_CONTINUITY','APPROVED_NETWORK') or session_id is not distinct from ?)
       order by signal_type,observed_at desc,received_at desc,id desc
       """:"""
       select distinct on (signal_type) id,signal_type,outcome,observed_at from trust_framework_signal
       where organization_id=? and application_id=? and subject_type=? and subject_id=?
       and not (signal_type in ('APPROVED_NETWORK','LOCATION_CHECK') and source in ('identityos-evidence-telemetry','identityos-telemetry-trust'))
+      and not (signal_type='MFA_VERIFIED' and outcome='SUCCESS' and source='identityos-onboarding-trust')
+      and not (outcome='SUCCESS' and source in ('identityos-evidence-telemetry','identityos-evidence-incidents') and observed_at < ?)
       and (session_id is null or session_id=?)
       order by signal_type,observed_at desc,received_at desc,id desc
       """;
@@ -130,8 +128,8 @@ public class TrustScoringService {
         evidence.put(rs.getString("signal_type"),new TrustCalculator.Evidence(rs.getObject("id",UUID.class),rs.getString("signal_type"),
           rs.getString("outcome"),rs.getObject("observed_at",OffsetDateTime.class)));
       };
-    if(profileEvaluation) repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId());
-    else repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),request.sessionId());
+    if(profileEvaluation) repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),evidenceCutover,request.sessionId());
+    else repository.jdbc().query(evidenceQuery,mapper,request.organizationId(),request.applicationId(),request.subjectType(),request.subjectId(),evidenceCutover,request.sessionId());
     if(sessionEvidenceUnavailable) { evidence.remove("LOGIN_SUCCESS"); evidence.remove("MFA_VERIFIED"); evidence.remove("DEVICE_RECOGNIZED"); evidence.remove("DEVICE_SESSION_CONTINUITY"); evidence.remove("APPROVED_NETWORK"); }
     OffsetDateTime now=OffsetDateTime.now();
     Calculation calculation=calculator.calculate(config,master,evidence,now);
@@ -170,25 +168,12 @@ public class TrustScoringService {
     requireContext(org,app);
     return repository.jdbc().query("""
       select result::text from trust_evaluation where organization_id=? and application_id=? and subject_id=?
-      order by case when session_id is null then 1 else 0 end, evaluated_at desc limit 1
+      order by evaluated_at desc limit 1
       """,
       (rs,n) -> repository.read(rs.getString(1),TrustScoreResponse.class),org,app,subject).stream().findFirst()
       .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"No evaluation exists; create an evaluation first"));
   }
   private void requireContext(String org,String app) {
     if(org==null || org.isBlank() || app==null || app.isBlank()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Organisation and application are required");
-  }
-  private Configuration withoutLiveSession(Configuration configuration) {
-    var categories=configuration.categories().stream().map(category -> "SESSION".equals(category.code())
-      ? new CategoryConfig(category.code(),false,category.weight(),category.parameters()) : category).toList();
-    return new Configuration(configuration.id(),configuration.organizationId(),configuration.version(),configuration.status(),
-      configuration.thresholds(),categories,configuration.createdBy(),configuration.publishedBy(),configuration.createdAt(),configuration.publishedAt());
-  }
-  private List<Category> withoutLiveSessionRequirement(List<Category> master) {
-    return master.stream().map(category -> !"SESSION".equals(category.code())?category:
-      new Category(category.code(),category.name(),category.description(),category.defaultWeight(),category.parameters().stream().map(parameter ->
-        "SESSION_VALID".equals(parameter.code()) ? new Parameter(parameter.code(),parameter.name(),parameter.description(),parameter.signalType(),
-          parameter.scoringRule(),parameter.ruleVersion(),parameter.dataSource(),false,parameter.enabledByDefault(),parameter.defaultWeight(),
-          parameter.freshnessSeconds(),parameter.missingDataPolicy(),parameter.severity()) : parameter).toList())).toList();
   }
 }
